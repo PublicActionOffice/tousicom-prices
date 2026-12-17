@@ -25,39 +25,43 @@ def morning_close(res):
     return best
 def main(ed):
     now=datetime.datetime.now(JST)
-    if now.weekday()>=5: print('weekend: skip');return
     new=not os.path.exists(H)
     def one(item):
         code,name=item
+        day=now.strftime('%Y-%m-%d')
         try:
             res=get(code);m=res['meta']
-            if datetime.datetime.fromtimestamp(m['regularMarketTime'],JST).date()!=now.date():
-                price,at,note='','','休場または未更新'
-            elif ed=='morning':
-                b=morning_close(res)
-                price,at,note=(round(b[1],1),b[0].strftime('%H:%M'),'') if b else ('','','取得できず')
-            else:
-                price,at,note=round(m['regularMarketPrice'],1),datetime.datetime.fromtimestamp(m['regularMarketTime'],JST).strftime('%H:%M'),''
+            mt=datetime.datetime.fromtimestamp(m['regularMarketTime'],JST)
+            day=mt.strftime('%Y-%m-%d')  # 値が付いた取引日（実行が遅れても、その日の値として記録する）
             prev=m.get('chartPreviousClose') or m.get('previousClose') or ''
+            if ed=='morning':
+                if mt.date()!=now.date():
+                    price,at,note='','','休場または未更新'
+                else:
+                    b=morning_close(res)
+                    price,at,note=(round(b[1],1),b[0].strftime('%H:%M'),'') if b else ('','','取得できず')
+            elif (mt.hour,mt.minute)<(15,0):
+                price,at,note='','','大引け前（昼休みなど）のため記録しない'
+            else:
+                price,at,note=round(m['regularMarketPrice'],1),mt.strftime('%H:%M'),''
         except Exception as e:
             price,at,prev,note='','','',f'取得できず:{type(e).__name__}'
         time.sleep(random.uniform(0.2,0.6))
-        return [now.strftime('%Y-%m-%d %H:%M:%S'),ed,name,code,price,at,prev,note]
+        return [now.strftime('%Y-%m-%d %H:%M:%S'),ed,name,code,price,at,prev,note,day]
     with ThreadPoolExecutor(5) as ex: rows=list(ex.map(one,CODES.items()))
     with open(H,'a',newline='',encoding='utf-8-sig' if new else 'utf-8') as f:
         w=csv.writer(f)
         if new: w.writerow(['取得日時','版','会社名','証券コード','価格','価格の時刻','前営業日終値','備考'])
-        w.writerows(rows)
+        w.writerows([r[:8] for r in rows])
     J=os.path.join(HERE,'prices.json')
     try: data=json.load(open(J,encoding='utf-8'))
     except Exception: data={'stocks':{}}
-    today=now.strftime('%Y-%m-%d')
     for r in rows:
-        code=r[3];e=data['stocks'].get(code)
-        if not e or e.get('day')!=today: e={'name':r[2],'day':today}
-        if r[4]!='':
-            e[ed]={'price':r[4],'time':r[5]}
-            e['prev']=r[6]
+        if r[4]=='': continue  # 価格がない行では、既存の表示を消さない
+        code=r[3];day=r[8];e=data['stocks'].get(code)
+        if not e or e.get('day')!=day: e={'name':r[2],'day':day}
+        e[ed]={'price':r[4],'time':r[5]}
+        e['prev']=r[6]
         data['stocks'][code]=e
     data['updated']=now.strftime('%Y-%m-%d %H:%M')
     json.dump(data,open(J,'w',encoding='utf-8'),ensure_ascii=False,indent=1)
